@@ -1,0 +1,9 @@
+/work/
+/Player-*/
+*.appxbundle
+*.zip
+__pycache__/
+*.appx
+*.pfx
+*.cer
+*.key
