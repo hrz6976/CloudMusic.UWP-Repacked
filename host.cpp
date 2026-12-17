@@ -29,6 +29,7 @@ using Windows::UI::Core::CoreDispatcherPriority;
 extern "C" __declspec(dllimport) int RHBinder__ShimExeMain();
 
 #include "qr/login.hpp"
+#include "theme.hpp"
 using V = Media::VisualTreeHelper;
 static Frame findLoginFrame(DependencyObject const &parent, int depth = 0) {
     if (!parent || depth > 24) return nullptr;
@@ -105,6 +106,7 @@ static void observeLogin() {
 static bool install_ui() {
     auto root = Window::Current().Content().try_as<FrameworkElement>();
     if (!root) return false;
+    try { theme::install(); } catch (...) {}
     root.LayoutUpdated([](auto &&, auto &&) { observeLogin(); });
     observeLogin();
     return true;
