@@ -14,7 +14,7 @@ DLL_SHA = "77e278099fd7ecbcce0acc3578d60ec28a2879e84d0bfd47797261f9d306b4d1"
 OUTPUT = ROOT / "work/app"
 DLL = "NeteaseMusic.dll"
 PUBLISHER = b"CN=hrz6976.CloudMusic.UWP-Repacked"
-VERSION = b"1.4.1.26"
+VERSION = b"1.4.1.27"
 
 def source():
     if BUNDLE.exists():

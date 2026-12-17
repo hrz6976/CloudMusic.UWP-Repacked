@@ -197,13 +197,70 @@ struct Theme {
                 dim(mask, 0.045);
         }
     }
+    std::vector<Grid> headerShades;
+    void clearShades(bool all) {
+        std::erase_if(headerShades, [all](Grid const &shade) {
+            if (!all && shade.IsLoaded()) return false;
+            if (auto layer = shade.Parent().try_as<Grid>()) {
+                uint32_t index;
+                if (layer.Children().IndexOf(shade, index)) layer.Children().RemoveAt(index);
+            }
+            return true;
+        });
+    }
     void header(Panel const &p) {
+        // Both daily and birthday headers put two XImages (stretch strip
+        // and picture) in a single grid, below the date and the actions.
+        auto children = p.Children();
+        if (children.Size() >= 2) {
+            auto art = children.GetAt(0).try_as<Grid>();
+            if (art && art.Height() == 200 && art.Children().Size() == 2 &&
+                art.Children().GetAt(0).try_as<Control>() && art.Children().GetAt(1).try_as<Control>()) {
+                // Keep the artwork visible on the right and fade to the page
+                // colour before the action bar. No overlay above text or input.
+                auto shade = Markup::XamlReader::Load(LR"UI(
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      Grid.ColumnSpan="2" IsHitTestVisible="False">
+  <Grid.Background>
+    <LinearGradientBrush StartPoint="0.48,0" EndPoint="1,0">
+      <GradientStop Color="#EA202023" Offset="0"/>
+      <GradientStop Color="#96202023" Offset="1"/>
+    </LinearGradientBrush>
+  </Grid.Background>
+  <Border>
+    <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#00202023" Offset="0.32"/>
+        <GradientStop Color="#FF202023" Offset="0.97"/>
+      </LinearGradientBrush>
+    </Border.Background>
+  </Border>
+</Grid>)UI").as<Grid>();
+                art.Children().Append(shade);
+                headerShades.push_back(shade);
+            }
+        }
         for (auto const &child : p.Children()) {
             auto fe = child.try_as<FrameworkElement>();
             if (fe && p.ActualWidth() > 0 && fe.ActualWidth() > p.ActualWidth() + 8 && fe.ActualHeight() > 90 &&
                 fe.Opacity() == 1.0) {
                 dim(fe, 0.14);
             }
+        }
+    }
+    // Some detail pages have no HeaderContainer. Match packaged backgrounds
+    // by their URI, never by the brightness of album art or user photos.
+    void artwork(FrameworkElement const &element, ImageSource const &source) {
+        auto bitmap = source.try_as<Imaging::BitmapImage>();
+        if (!bitmap) return;
+        auto uri = bitmap.UriSource();
+        if (!uri || uri.SchemeName() != L"ms-appx") return;
+        auto path = uri.Path();
+        std::wstring_view s(path);
+        if (s.starts_with(L"/Assets/Images/artist-detail-bg-cover.")) {
+            dim(element, 0.08);
+        } else if (s.starts_with(L"/Assets/Images/myprivatecloud_bg.")) {
+            dim(element, 0.55);
         }
     }
     enum Role { Surface, Ink, Line };
@@ -226,14 +283,27 @@ struct Theme {
                 replacement = 0x3a3a40;
             else if (rgb == 0xdedee0)
                 replacement = 0x44444a;
-            else if (rgb == 0xffffff && (c.A == 0x80 || c.A == 0x4d))
+            else if (rgb == 0xffffff && (c.A == 0x80 || c.A == 0x4d || c.A == 0x7b))
                 replacement = 0x53535a;
             else if (rgb == 0xffffff && c.A == 0x66)
                 replacement = 0x56565d;
             else if (rgb == 0xf3f3f5)
                 replacement = 0x19191d;
-            else if (rgb == 0xffffff && c.A >= 240)
+            else if (rgb == 0xffffff && c.A >= 0xb4)
                 replacement = 0x29292e;
+            else if (rgb == 0xd6d8da || rgb == 0xd2d3d6 || rgb == 0xe3e3e5)
+                replacement = 0x38383e;
+            else if (rgb == 0xe8e8ed || rgb == 0xe8e9ea || rgb == 0xe9ebf0 || rgb == 0xedeef2 ||
+                     rgb == 0xf2f2f2 || rgb == 0xeaeaea || rgb == 0xf9f9f9 || rgb == 0xf5f5f7)
+                replacement = 0x2c2c31;
+            else if (rgb == 0xfcf6cc)
+                replacement = 0x423921;
+            else if (rgb == 0xfff1f1 || rgb == 0xffede6)
+                replacement = 0x482b30;
+            else if (rgb == 0xd9eafd || rgb == 0xf3faff)
+                replacement = 0x24374b;
+            else if (rgb == 0xe9ffec)
+                replacement = 0x253c30;
             else if (rgb == 0xfafafc)
                 replacement = 0x202023;
             else if (rgb == 0xf7f7f7)
@@ -243,7 +313,8 @@ struct Theme {
         } else {
             if (rgb == 0xb12525)
                 replacement = role == Line ? 0xc76060 : 0xff9290;
-            else if (rgb == 0xbc2f2d || rgb == 0xc62e2e || rgb == 0xc42c2e)
+            else if (rgb == 0xbc2f2d || rgb == 0xc62e2e || rgb == 0xc42c2e || rgb == 0xc62f2f ||
+                     rgb == 0xc72e2e || rgb == 0xbc2f2e)
                 replacement = 0xff807c;
             else if (rgb == 0x242633)
                 replacement = 0xd8d8dd;
@@ -354,6 +425,49 @@ struct Theme {
         }
     } login;
     weak_ref<Frame> loginFrame;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point scrollingUntil{};
+    // Listen once per live control. Recycling a list row does not require
+    // retinting every sibling, the sidebar, and all cached pages.
+    template <typename T> struct Subscription {
+        T view;
+        event_token token;
+    };
+    std::unordered_map<void *, Subscription<ScrollViewer>> scrolls;
+    std::unordered_map<void *, Subscription<ListViewBase>> lists;
+    std::vector<Primitives::SelectorItem> pendingRows;
+    void watch(ScrollViewer const &scroll) {
+        auto key = get_abi(scroll);
+        if (scrolls.contains(key)) return;
+        auto token = scroll.ViewChanged([this](auto &&, auto &&) {
+            scrollingUntil = Clock::now() + 180ms;
+        });
+        scrolls.emplace(key, Subscription<ScrollViewer>{scroll, token});
+    }
+    void watch(ListViewBase const &list) {
+        auto key = get_abi(list);
+        if (lists.contains(key)) return;
+        auto token = list.ContainerContentChanging([this](auto &&, ContainerContentChangingEventArgs const &args) {
+            if (args.InRecycleQueue() || args.Phase() != 0) return;
+            if (auto row = args.ItemContainer()) pendingRows.push_back(row);
+        });
+        lists.emplace(key, Subscription<ListViewBase>{list, token});
+    }
+    void unwatch(bool all) {
+        std::erase_if(scrolls, [all](auto const &entry) {
+            auto const &s = entry.second;
+            if (!all && s.view.IsLoaded()) return false;
+            s.view.ViewChanged(s.token);
+            return true;
+        });
+        std::erase_if(lists, [all](auto const &entry) {
+            auto const &s = entry.second;
+            if (!all && s.view.IsLoaded()) return false;
+            s.view.ContainerContentChanging(s.token);
+            return true;
+        });
+        pendingRows.clear();
+    }
     void visit(DependencyObject const &node) {
         if (!node) return;
         if (auto view = node.try_as<FrameworkElement>()) {
@@ -381,6 +495,8 @@ struct Theme {
         }
         if (auto p = node.try_as<Panel>()) {
             if (p.Name() == L"HeaderContainer") header(p);
+            if (auto image = p.Background().try_as<ImageBrush>(); image && !p.Children().Size())
+                artwork(p, image.ImageSource());
             if (p.Name() == L"selectedGrid" && p.ActualWidth() <= 3) {
                 if (auto b = p.Background().try_as<Brush>();
                     b && b.Color() == settings.GetColorValue(UIColorType::Accent))
@@ -400,11 +516,22 @@ struct Theme {
             tint(b.Background(), Surface);
             tint(b.BorderBrush(), Line);
         } else if (auto c = node.try_as<Control>()) {
+            if (auto scroll = c.try_as<ScrollViewer>()) watch(scroll);
+            if (auto list = c.try_as<ListViewBase>()) watch(list);
             tint(c.Background(), Surface);
             tint(c.Foreground(), Ink);
-        } else if (auto text = node.try_as<TextBlock>())
+        } else if (auto image = node.try_as<Image>())
+            artwork(image, image.Source());
+        else if (auto text = node.try_as<TextBlock>()) {
             tint(text.Foreground(), Ink);
-        else if (auto rich = node.try_as<RichTextBlock>()) {
+            // Detail labels can specify their own foreground on each Run.
+            // Leave plain data-bound song titles on the fast text path.
+            if (!text.GetBindingExpression(TextBlock::TextProperty())) {
+                auto runs = text.Inlines();
+                if (runs.Size() > 1)
+                    for (auto const &run : runs) tint(run.Foreground(), Ink);
+            }
+        } else if (auto rich = node.try_as<RichTextBlock>()) {
             tint(rich.Foreground(), Ink);
             for (auto const &block : rich.Blocks())
                 if (auto para = block.try_as<Documents::Paragraph>()) {
@@ -422,7 +549,7 @@ struct Theme {
     }
     bool active = false;
     DispatcherTimer timer;
-    std::chrono::steady_clock::time_point nextRefresh{};
+    Clock::time_point nextRefresh{};
     void refresh() {
         try {
             auto w = Window::Current();
@@ -432,6 +559,8 @@ struct Theme {
                 for (auto const &pop : popups)
                     if (addAppearance(pop.Child())) break;
             if (!active) return;
+            unwatch(false);
+            clearShades(false);
             if (auto grid = login.root.get(); login.background && (!grid || !grid.IsLoaded())) login.restore();
             std::erase_if(backdrops, [](auto const &layer) {
                 if (layer.view.IsLoaded()) return false;
@@ -448,7 +577,10 @@ struct Theme {
     }
     void apply(bool dark) {
         active = dark;
+        scrollingUntil = {};
         if (!dark) {
+            unwatch(true);
+            clearShades(true);
             login.restore();
             if (auto frame = loginFrame.get()) frame.RequestedTheme(ElementTheme::Default);
             patches.sweep(true);
@@ -476,14 +608,34 @@ struct Theme {
         if (mode < 0 || mode > 2) mode = 0;
         timer.Tick([this](auto &&, auto &&) {
             timer.Stop();
-            nextRefresh = std::chrono::steady_clock::now() + 145ms;
+            auto now = Clock::now();
+            if (active && now < scrollingUntil) {
+                timer.Interval(std::chrono::ceil<TimeSpan>(scrollingUntil - now));
+                timer.Start();
+                return;
+            }
+            nextRefresh = now + 145ms;
             refresh();
         });
         Window::Current().Content().as<FrameworkElement>().LayoutUpdated([this](auto &&, auto &&) {
-            // Paint the first layout after idle before it appears. Coalesce
-            // further layout changes while scrolling or loading many covers.
+            auto now = Clock::now();
+            if (active && !pendingRows.empty()) {
+                // Item templates are populated after ContainerContentChanging.
+                std::vector<Primitives::SelectorItem> rows;
+                rows.swap(pendingRows);
+                for (auto const &row : rows) {
+                    try {
+                        if (row.IsLoaded()) visit(row);
+                    } catch (...) {
+                    }
+                }
+            }
             if (timer.IsEnabled()) return;
-            auto now = std::chrono::steady_clock::now();
+            if (active && now < scrollingUntil) {
+                timer.Interval(std::chrono::ceil<TimeSpan>(scrollingUntil - now));
+                timer.Start();
+                return;
+            }
             if (active && now >= nextRefresh) {
                 nextRefresh = now + 145ms;
                 refresh();
